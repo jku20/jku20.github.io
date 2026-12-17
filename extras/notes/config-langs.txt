@@ -1,0 +1,586 @@
+Make
+----------
+The classic build system. Uses a DSL which explitcitly lays out dependency relations.
+Dependencies can be phony (e.g. fake files which never create anything)
+The DSL doesn't have things like loops but has things like varables and limited forms of regex type things.
+These regex things include wildcares, e.g. *.
+
+Make supports a kind of limited form of parameterization based on file names, e.g. %.
+There is also eval (like python's eval) if you want to be cursed anyway and do gen for type things.
+It also special cases some types rules to figure out build commands (recipies) itself.
+There are commands to make certain rules have special properties (e.g. PHONY).
+
+Recipies (the build commands) are written like weird shell scripts and have control flow like if and special
+functions for dealing with files or making files especially useful with C.
+This weirdness can be used to find dependencies at runtime, but these deps can't be changed in
+recipies (I think).
+I think you can get this type of power from recursive make calls though.
+
+Code reuse is possible using includes, but configuration is really limited.
+Other tools like autoconf are generally used to get this back, generating build files from templates.
+
+Execution is in parallel around rules and is per build.
+
+It generally has the everything is just kind of a string doing thing feel that a lot of unix tools hve.
+
+Example:
+	objects = main.o kbd.o command.o display.o \
+	          insert.o search.o files.o utils.o
+
+	edit : $(objects)
+	        cc -o edit $(objects)
+
+	main.o : defs.h
+	kbd.o : defs.h command.h
+	command.o : defs.h command.h
+	display.o : defs.h buffer.h
+	insert.o : defs.h buffer.h
+	search.o : defs.h buffer.h
+	files.o : defs.h buffer.h command.h
+	utils.o : defs.h
+
+	.PHONY : clean
+	clean :
+	        rm edit $(objects)
+
+Bazel
+----------
+The DSL is python-like. Defining builds is done using functions with arguments. For example:
+	load("//path/to:variables.bzl", "COPTS")
+
+	cc_library(
+	  name = "foo",
+	  copts = COPTS,
+	  srcs = ["foo.cc"],
+	)
+
+	cc_library(
+	  name = "bar",
+	  copts = COPTS,
+	  srcs = ["bar.cc"],
+	  deps = [":foo"],
+	)
+Things to notice are there is a more distinctive separation between library names and target filenames.
+There is also a load, which allows for importing variables and functions and things defined elsewhere.
+Bazel often packages many of these functions into modules which can be versioned and have package manager.
+
+Builds are separated into loading files, building the dependency graph, then executing the build. This means
+the dependency graph is static.
+
+The language allows for setting variables in the program from the commandline (or otherwise configuring things)
+with a `select` function which cases on `config_settings`. For example:
+	cc_binary(
+	    name = "mybinary",
+	    srcs = ["main.cc"],
+	    deps = select({
+	        ":arm_build": [":arm_lib"],
+	        ":x86_debug_build": [":x86_dev_lib"],
+	        "//conditions:default": [":generic_lib"],
+	    }),
+	)
+
+	config_setting(
+	    name = "arm_build",
+	    values = {"cpu": "arm"},
+	)
+
+	config_setting(
+	    name = "x86_debug_build",
+	    values = {
+	        "cpu": "x86",
+	        "compilation_mode": "dbg",
+	    },
+	)
+These selects can have ors conidtions or defaults or other compositions of things.
+Some config settings are built in.
+
+There exists parameterizations through macros and creation of rules through a function-like interface.
+Dependencies are accessed when running commands through `ctx` object passed to starlark functions.
+Dependencies required are specified when these starlark functions are registered as rules.
+Template files for generate things, aliases, and probably a million other features.
+
+Execution is parallel and uses a client server model where bazel builds are calls to a build server.
+
+Bazel allows adding functions on dependency graphs called aspects.
+
+CMake
+----------
+Specified in its own weird DSL. There is project/library distinction. Projects list a bunch of things to build.
+Primarily for C++ and has special attributes for libraries like what to make public and what not to.
+When describing built executables and libraries, the required functions are specified there.
+
+Dependencies between stuff to be linked together is specified with a `target_link_libraries` command.
+As targets can expose multple files, there is a use for a scope keyword.
+Stuff can be scoped PRIVATE (only target), INTERFACE (only linked), or PUBLIC (everyone).
+
+DSL has bash-like variables and everything is a string with some truthy and some falsey.
+There are functions and loops over space separated strings (read lists) and include for code sharing.
+Still no runtime dependencies (I don't think any of the modern ones allow this).
+There are also macros (like functions with no call stack).
+
+As well as variables, there is also a map associated with every target with properties as extra settings.
+
+It's possible to add options which basically are just variables set from the command line.
+
+CMake compiles to Ninja (well Make by default, but you should make it generate Ninja) and then you run that lower level build.
+
+It's also possible to make custom commands which just run an arbitrary binary on an input to make an output.
+For example:
+	add_executable(Tool)
+	# ...
+	add_custom_command(
+	  OUTPUT Generated.cxx
+	  COMMAND Tool -i input.txt -o Generated.cxx
+	  DEPENDS Tool input.txt
+	  VERBATIM
+	)
+	# ...
+	add_library(GeneratedObject OBJECT)
+	target_sources(GeneratedObject
+	  PRIVATE
+	    Generated.cxx
+	)
+For making headers it's more complicated, you have to make a fake target which depends on the header and then add that as a dep for another target.
+
+There are are also special features for finding specific dependencies or installing files.
+Example (taken from https://github.com/Jklein64/lcd_chars):
+	cmake_minimum_required(VERSION 3.10)
+
+	project(lcd_chars VERSION 0.0.1)
+
+	add_library(lcd_chars INTERFACE)
+	target_compile_features(lcd_chars INTERFACE cxx_std_11)
+	target_include_directories(
+	    lcd_chars
+	    INTERFACE
+	        $<BUILD_INTERFACE:${CMAKE_CURRENT_LIST_DIR}/include>
+	        $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
+	)
+
+	# Don't expose these targets when downloading with FetchContent
+	if(CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
+	    add_executable(extract src/extract.cpp)
+	    target_compile_features(extract PRIVATE cxx_std_11)
+	    target_include_directories(extract PRIVATE dep)
+	    target_link_libraries(extract PRIVATE lcd_chars)
+
+	    add_executable(tui src/tui.cpp)
+	    target_compile_features(tui PRIVATE cxx_std_11)
+	    target_link_libraries(tui PRIVATE lcd_chars)
+	endif()
+
+	include(GNUInstallDirs)
+	include(CMakePackageConfigHelpers)
+
+	write_basic_package_version_file(
+	    lcdCharsVersion.cmake
+	    VERSION ${PACKAGE_VERSION}
+	    COMPATIBILITY SameMajorVersion
+	)
+
+	configure_package_config_file(
+	    ${PROJECT_SOURCE_DIR}/cmake/lcdCharsConfig.cmake.in
+	    ${PROJECT_BINARY_DIR}/lcdCharsConfig.cmake
+	    INSTALL_DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/lcd_chars/cmake
+	)
+
+	install(TARGETS lcd_chars EXPORT lcd_chars)
+
+	install(
+	    EXPORT lcd_chars
+	    FILE lcdCharsTargets.cmake
+	    DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/lcd_chars/cmake
+	)
+
+	install(
+	    FILES
+	        "${PROJECT_BINARY_DIR}/lcdCharsConfig.cmake"
+	        "${PROJECT_BINARY_DIR}/lcdCharsVersion.cmake"
+	    DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/lcd_chars/cmake
+	)
+
+	install(
+	    DIRECTORY ${PROJECT_SOURCE_DIR}/include/
+	    DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/lcd_chars
+	)
+
+Cargo
+----------
+Configure stuff with TOML. The common case is really easy.
+There are feature flags to turn off and on things.
+
+Integrated package manager and build system using SemVar to make this problem not NP-hard.
+You can do whatever you want in a build.rs stage after a build is run, but otherwise pretty limited.
+
+Buck2
+----------
+Buck2 is kind of like Bazel. It uses starlark to specify targets and give them names and source files.
+This is done through generic attributes arguments provided to invoked rules. This is stuff like name, srcs, deps, and visibility.
+It's also possible to make libraries and mess with what can see them similar to CMake. These libraries can then be added as deps to targets.
+
+There are also tests which are special kinds of targets like CMake.
+
+Buck2 supports loading functions files to support their reuse using `load`, just like Bazel.
+It has a macro/rule distinction like everything else with both written in starlark.
+Mostly rules are preprovided, but it's also possible to make custom ones which run arbitrary shell scripts.
+
+Buck2 has a bunch of levels of organization.
+Buck2 divides the stuff it builds into packages. Packages are everything in the directory or subdirector of a BUCK file.
+Subdirectories with their own BUCK files are separate packages. Packages must be non-overlapping.
+Packages are contained in cells. Then there are projects which contain the cells which are part of the build.
+
+Client server model of execution (as most production level things seem to be).
+
+Buck2 separates configuration out from the build system itself into a .buckconfig (using the INI file format).
+There are also separate configurations and selects which work like Bazel.
+
+Writing rules is also like Bazel. You call stuff on a context and get files and stuff from a context in starlark.
+You then register the rule and define varaibles properties as attributes, returning useful information.
+
+Buck2 has a toolchain feature which allows for setting info in a provider (basically a struct stored in the context).
+These toolchains are basically the same things as rules but get a special is_toolchain_rule flag when being registered.
+Often people will use this to make hermetic toolchains (the rule gets the tools it needs itself) without needing a totally separate mechinism.
+
+Buck2 supports a limited form of dynamic dependencies which is needed to compiles stuff like Ocaml where you get deps by calling ocamldep.
+The limitation is you have to have a bunch unbound artifacts which get bound later, you can't at runtime totally mess with the dep graph.
+This basically allows you to do some actions and then base further actions on actions at runtime.
+Anonymous targets allow a similar thing at analysis time where you can factor some rules into anonymous rules.
+These rules can then be freely applied in other rules and will automatically cache stuff.
+
+It's possible to use dep files to only depend on a subset of the command's inputs which means sometimes stuff doesn't have to be rebuilt.
+
+Simplest Example of a BUCK file:
+	cxx_binary(
+	    name = 'hello',
+	    srcs = [
+	        'main.c',
+	    ],
+	    deps = [
+	        ':greeting',
+	    ],
+	)
+
+	cxx_library(
+	    name = 'greeting',
+	    srcs = [
+	        'greeting.c',
+	    ],
+	    exported_headers = [
+	        'greeting.h',
+	    ],
+	)
+
+Meson
+----------
+This is to be used with C++ and takes inspiration from CMake a tiny bit.
+It has a separate analysis stage and execution stage.
+In summary, this has a million special cases that work well for C++ but it is not general at all and looks a bit like CMake.
+
+Meson has real types and data structures in it's own (non-turning complete) DSL. It has all the stuff you expect.
+It has if statements and foreach for control flow and functions. There are also objets with methods. 
+Users cannot define functions or methods.
+
+Meson uses a subdir command to run meson builds in subdirectories.
+
+Meson allows for setting a bunch of constants which can be useful as well as some CMake clone variables.
+
+Meson has global projects being built. There are then library an executable functions like CMake which can depend on each other.
+Like the other build systems, Meson allows creating custom arguments on the CLI to build things.
+It can also read settings like this from the build file and generate files much like CMake or Bazel with string replacement.
+
+There is CMake like dependency detection with special cases and stuff.
+
+Meson allows options for builds like most of the other build systems here (though some call these configs confusingly).
+These can be put in a meson.options file and set variables.
+
+Meson allows subprojects. This allows creating builds which provide dependencies in variables.
+These can be gotten with `get_variable` and used in parent projects. This allows for code reuse and swapping out deps easily.
+
+Sometimes you want to dissable a part of a build.
+To do this, Meson has a disabler object which a dep can be set to and then the dissabler propogates turning things off.
+
+Meson provides modules to import for doing common things. Thes modules return an object with methods.
+
+Example (taken from https://github.com/kstenerud/meson-examples):
+	project(
+	  'mylib',
+	  'c',
+	  version : '1.0.0',
+	  default_options : ['warning_level=3']
+	)
+	project_description = 'An example shared library'
+
+	project_headers = [
+	  'include/mylib.h'
+	]
+
+	project_source_files = [
+	  'src/library.c'
+	]
+
+	project_test_files = [
+	  'tests/src/tests.cpp',
+	]
+
+	build_args = [
+	]
+
+
+	# ======
+	# Target
+	# ======
+
+	public_headers = include_directories('include')
+
+	build_args += [
+	  '-DPROJECT_NAME=' + meson.project_name(),
+	  '-DPROJECT_VERSION=' + meson.project_version(),
+	]
+
+	# Only make public interfaces visible
+	if target_machine.system() == 'windows' or target_machine.system() == 'cygwin'
+	  build_args += '-DMYLIB_PUBLIC="__declspec(dllexport)"'
+	else
+	  build_args += '-DMYLIB_PUBLIC=__attribute__((visibility("default")))'
+	endif
+
+	project_target = shared_library(
+	  meson.project_name(),
+	  project_source_files,
+	  install : true,
+	  c_args : build_args,
+	  gnu_symbol_visibility : 'hidden',
+	  include_directories : public_headers,
+	)
+
+
+	# =======
+	# Project
+	# =======
+
+	# Make this library usable as a Meson subproject.
+	project_dep = declare_dependency(
+	  include_directories: public_headers,
+	  link_with : project_target
+	)
+	set_variable(meson.project_name() + '_dep', project_dep)
+
+	# Make this library usable from the system's
+	# package manager.
+	install_headers(project_headers, subdir : meson.project_name())
+
+	pkg_mod = import('pkgconfig')
+	pkg_mod.generate(
+	  name : meson.project_name(),
+	  filebase : meson.project_name(),
+	  description : project_description,
+	  subdirs : meson.project_name(),
+	  libraries : project_target,
+	)
+
+
+Ant
+----------
+It's crossplatform, but I've only ever seen people use this for Java (and recently I've seen people more use gradle).
+Builds are in XML for some reason.
+
+I feel like a broken clock; there are projects, targets, and this time tasks. Tasks can be built in or custom. There are a lot of built in tasks.
+An example helps with this one:
+	<project name="MyProject" default="dist" basedir=".">
+	  <description>
+	    simple example build file
+	  </description>
+	  <!-- set global properties for this build -->
+	  <property name="src" location="src"/>
+	  <property name="build" location="build"/>
+	  <property name="dist" location="dist"/>
+
+	  <target name="init">
+	    <!-- Create the time stamp -->
+	    <tstamp/>
+	    <!-- Create the build directory structure used by compile -->
+	    <mkdir dir="${build}"/>
+	  </target>
+
+	  <target name="compile" depends="init"
+	        description="compile the source">
+	    <!-- Compile the Java code from ${src} into ${build} -->
+	    <javac srcdir="${src}" destdir="${build}"/>
+	  </target>
+
+	  <target name="dist" depends="compile"
+	        description="generate the distribution">
+	    <!-- Create the distribution directory -->
+	    <mkdir dir="${dist}/lib"/>
+
+	    <!-- Put everything in ${build} into the MyProject-${DSTAMP}.jar file -->
+	    <jar jarfile="${dist}/lib/MyProject-${DSTAMP}.jar" basedir="${build}"/>
+	  </target>
+
+	  <target name="clean"
+	        description="clean up">
+	    <!-- Delete the ${build} and ${dist} directory trees -->
+	    <delete dir="${build}"/>
+	    <delete dir="${dist}"/>
+	  </target>
+	</project>
+
+It's possible to do a version of the CMake/Meson/Bazel template file search and replace thing with something called token filters.
+
+Project elements can be assigned an ID and that ID can be used in different places. This is basically constant macro.
+
+Like the other build systems, Ant uses it's clucky DSL to do conditions which it can use to conditionally run stuff.
+These can be combined with various properties, some built in.
+
+Ant supports XML namespaces. This can help break name conflicts when many third party tasks are used.
+Custom tasks are written in Java and are all pretty starightforward: set some variables then execute.
+It's possible to exectue other tasks inside your task, possibly ones nested inside the XML.
+These all happen at runtime though and not at analysis time.
+
+It's possible to add listeners to various build events to make things like loggers, but also other stuff.
+This is kind of like Buck2's anonymous functions or Bazel's aspects but way less general (and imo elegant).
+
+All things considered, Ant is pretty simple but it do build Java.
+
+Gradle
+----------
+This is the Java one.
+Like the other things, there is a project and task distrinction. There are more files though and targets are implicit.
+At the top level there is a settings file to define projects and subprojects to be built.
+
+Now the default for writing Gradle is Kotlin, though in the past it was Groovy.
+
+Gradle uses plugins for sharing build code between projects. This an specifying dependencies is done through the `build.gradle.kts`.
+This is done per project instead of assigning targets and doing dependencies that way.
+Instead tasks may depend on each other and multiple projects built at once.
+
+Like the other build systems, dependencies are scoped. This is used to describe what should be visible to consumers.
+`implementation` is used by internal code and `api` is used for things which are visible to the outside world.
+There are more of these for stuff which is maybe only needed at runtime or test time or compile time.
+These scopes are varied and can depend on a bunch of things like the platform being built for or relase vs debug mode.
+
+Follows the initialization -> configuration -> execution model when running stuff. Basically reading stuff, building the task graph, then running.
+Stuff can be put in different places to be run in different phases (or maybe at different parts of a given phase).
+For example, putting stuff at the top level gets it run during the configuration phase and registering stuff in a task in a doLast gets it run at the
+end of the execution phase.
+
+The DSL gives contexts to the written methods depending on where they are.
+For example stuff in dependencies {} block has DependencyHandler as the receiver.
+
+The DSL itself has properties which are user settable as well as local varaibles because it's kotlin.
+For some things like libraries, versions and things are separated put in a `libs.versions.toml` and aliases for actual versions are used in the build.
+It's possible to add requirements of certain dependencies.
+As an example dependencies can be specified with `capabilities` which define what is required.
+Then libraries can be said to have these with the component metadata rule.
+If multiple modules (read libraries) have the same capability, they can be used as alternative implementations.
+
+Tasks are registered for projects to be run. These can be custom or defined inline using the default task or predefined tasks.
+Custom tasks are defined in Kotlin using annotations on a normal class defining an action.
+Tasks may depend on each other using `dependsOn`.
+
+Like tasks, plugins may be defined in Kotlin or defined in the build script Kotlin DSL.
+It's mostly the same as tasks, but you also make a Plugin object and register stuff in it.
+Plugins are very powerful though and can take user config.
+Plugins may also attach to tasks to run other tasks when a certain part of a build or other event finishes.
+This is kind of like Ant or the less general version of what Buck2 and Bazel do I think.
+
+Example that shows maybe something but isn't complete (taken from https://docs.gradle.org/current/userguide/part3_multi_project_builds.html):
+	plugins {
+	    id("java")
+	}
+
+	repositories {
+	    mavenCentral()
+	}
+
+	dependencies {
+	    testImplementation("org.junit.jupiter:junit-jupiter:5.9.3")
+	    testRuntimeOnly("org.junit.platform:junit-platform-launcher")
+	    implementation("com.google.guava:guava:32.1.1-jre")
+	}
+
+	tasks.named<Test>("test") {
+	    useJUnitPlatform()
+	}
+
+	tasks.register("task3"){
+	    println("REGISTER TASK3: This is executed during the configuration phase")
+	}
+
+	tasks.named("task3"){
+	    println("NAMED TASK3: This is executed during the configuration phase")
+	    doFirst {
+	        println("NAMED TASK3 - doFirst: This is executed during the execution phase")
+	    }
+	    doLast {
+	        println("NAMED TASK3 - doLast: This is executed during the execution phase")
+	    }
+	}
+
+Scons
+----------
+This is a Python library to build things with a lot of built in stuff to support C (and some for other languages like Java).
+Like many of the previous things, there are programs (exectuables) and libraries.
+These each have their own Python objects. Dependencies between theses objects can be explicity set.
+It's possible to have environments which are used to set various attributes used to compile things.
+
+In many ways, Scons is more primitive than the other things on this list, but it allows for fine grained constrol over details.
+There aren't really many concepts other than making nodes to form a dependency graph (save a couple oddities).
+But configurable things include stuff like users change what is used to determine if a file must be rebuilt.
+
+The intent here feels like making something largly out of Python using that for reducing code dup and whatnot while using Scons for builds.
+
+Like the other build systems, Scons supports doing builds higherarcherally, running multiple SConscripts in subdirectories.
+
+Users can create custom Scons builders. These are basicalliy shell commands with an interface saying what they build, require, and modify and how.
+These can also basically be done inline using `Command`.
+Both builders and commands can be attached to environments in order to use various set variables in the environment.
+It's possible to make "pseudo-builders" using `AddMethod`. This often is for combining calls to multiple Builders but can do other things too.
+
+There is support for Scons parsing data from source files (this can be customized) and for checking for system dependencies/libraries ala autoconf.
+Of course these checks can also be customized.
+
+Scons also has a lot of weird specific features. Like SideEffect which can be used say a task/build command modifies a file as a "side effect."
+The primary use of this is to prevent race condiftions, e.g:
+	env = Environment()
+	f1 = env.Command(
+	    target='file1.out',
+	    source='file1.in',
+	    action='./build --log logfile.txt $SOURCE $TARGET'
+	)
+	f2 = env.Command(
+	    target='file2.out',
+	    source='file2.in',
+	    action='./build --log logfile.txt $SOURCE $TARGET'
+	)
+	env.SideEffect('logfile.txt', f1 + f2)
+
+GN
+----------
+GN is interesting as it is way more stripped down than something like Buck2 or Bazel, but hits the major points those have over other build systems.
+GN has a couple of different types of things in it. Like a lot of these, there is a BUILDCONFIG.gn and a BUILD.gn
+Both of these use the GN DSL which is a simple imperitive langauge with basic data types and if/foreach for dataflow.
+
+GN conflates targets and tasks which are separate in some other build systems. These each represent nodes in the dependency graph.
+Some examples are executables and libraries, but others are groups (collections of unlinked things). These can be custom.
+Each of these targets has sources and deps and may also choose to write to certain special variables.
+An interesting example is writing to `public_configs` which is then passed to any dependant.
+
+Storing configs is done in struct-like structures called configs (like in Buck2/Bazel and a few others).
+
+Code reuse is acheived through templates. Templates are kind of fancy and are lexically scoped.
+These are saved in `.gni` files and imported.
+
+In order to make stuff reproducable, toolchains need to be specified very explicitly and built in targets exist for this.
+GN has special support for the languages needed to build Chromium and variables for those are set in tool targets.
+Multiple tool targets are collected together into a toolchain.
+
+Example omitted because they are all really long. The one in the examples is:
+https://gn.googlesource.com/gn/+/HEAD/examples/simple_build/build/toolchain/BUILD.gn
+
+|--------------------------------------------------------------------------------------------------------------------|
+|New Fancy Thing to Think About:                                                                                     |
+|----------                                                                                                          |
+|The thing here is build rules which are parameterized on inputs instead of having fixed input.                      |
+|Automatically inserting these into a dependency graph/figuring out targets or program synthesis for a build program.|
+|--------------------------------------------------------------------------------------------------------------------|
