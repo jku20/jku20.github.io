@@ -171,5 +171,64 @@
       hard about this so it might be kind of obvious. Well, certainly a streaming interface give enough wiggle room as described here. But yeah, cool
       paper and intense seeming engineering.
     </p>
+    <h2>Anvil: A General-Purpose Timing-Safe Hardware Description Language</h2>
+    <p>
+      Another datapoint on the timing safe HDL curve. This one is an entry in the genre of using software concurrency primitives for module interfaces.
+      Other examples are PDL using locks (thought it also does a lot of other stuff), and Prost! using coroutines.
+    </p>
+    <p>
+      There are a couple interesting features in this language. Instead of modules, it has processes. These do some looping logic, potentially doing some
+      stuff in parallel using recursion keyword. Basically they allow for a user to restart the execution of a thread while the rest of the thread is allowed
+      to complete. It isn't totally clear how Anvil doesn't die to structural hazards, but probably it just works out fine if you make sure all the lifetimes
+      are right (oops, I haven't written what lifetimes are yet).
+    </p>
+    <p>
+      The big feature Anvil has is lifetimes attached to values. Combining this with channel annotations, the programmer can communicate to the compiler (and
+      other programmers) when a value should remain unchanged. This then gets checked, and in the case of that lifetime being dynamic the requisite logic for
+      acks or valids (or both in a full latency insensitive interface) is synthesized automatically. Given this, lifetimes can be checked per processes (which
+      is basically per module in analogy to verilog), using the channel's type annotations when dealing with values from other processes.
+    </p>
+    <p>
+      The checks themselves aren't super interesting but a bit technical. There are four properties which need to be checked (the paper lists them as three though):
+      <ul>
+        <li>the value is only used when it is live</li>
+        <li>the register the value comes from doesn't change when the value is live (using a concept called loan time in the paper)</li>
+        <li>the value is live as required by channels it is sent to</li>
+        <li>a single channel isn't being used to send two messages at the same time</li>
+      </ul>
+      To check these, the compiler builds a DAG from what kind of like a happens before relation. Vertecies are events which intuitively are things guarenteed to happen
+      on the same cycle. Then the above can be framed in terms of analyzing intervals. Yay, happy done! Read the paper's section 5 and 6 and really the appendex for the
+      details, but you can probably imagine them (I say because I don't want to read the appendex).
+    </p>
+    <p>
+      I should write the annotations on channels. There are three, how long a read value is valid, the frequency a value is read from the channel (e.g. every 3 cycles or
+      maybe 2 cyles after a value is read from another channel) and the frequency a value is written to the channel. It's worth checking out the tutorial for more details
+      here because the paper doesn't really explain it at all for some reason. This is useful as kind of like an optimization so not every interface has to be latency
+      insensitive.
+    </p>
+    <p>
+      Overall the paper is pretty cool, but I worry a little bit about how well the language could actually work to design stuff. There is the whole section where
+      they actually implement things in it, which is cool, but doing all the pipelining via recursion feels weird to me. I don't understand the motivation enough
+      to know why this exists (but surely there is a reason as paso, the protocol language, does a similar thing with fork). Maybe it is nice for the analysis
+      and happens to be expressive enough for most things. There are of course other questions about the language as it seems much less featureful than competitiors
+      like the embedded HDLs or Spade, but I'm not convinced competing which them for language features is the point. I wonder if the channel feature could be ported
+      somehow (probably not or it would be hard because of building the event graph).
+    </p>
+    <p>
+      On the implementation and evaluation, it seems to do the standard thing of generating FSMs for everything and then running sequential stuff like that.
+      Hopefully this can scale well for weird or large FSMs as can ocassionaly occure in manual designs (or the event graph simplification is good enough). Like
+      FSM simplification is a thing so it should be chill. Though I do worry about the overheads introduced. There are modest overheads to basically everything
+      (though for larger designs they do get amortized out) which seem to come from the code gen. Is the required, or is there a way to do a more traditional
+      looking HDL with channels like this to make this abstraction more transparent. I just am not totally convinced by the evaluation these costs are truely
+      negligible and also inherant to the method. Like, why can't we just plaster these types on top of busses between modules in verilog-like thing and then run
+      some check. I guess the issue is establishing what the event graph is, but idk, maybe it can just be infered by forward simulating the verilog. oops, I think
+      that's just reinventing formal, but you get the idea.
+    </p>
+    <p>
+      Some other things I worry about which are totally out of scope and don't matter are how this would work with integrating with integrating with hardened verilog
+      macros. I guess you'd need some sort of FFI layer which plasters the channel abstraction on top (as with most FFI from less expressive languages does) and it should
+      then hopefully work fine after? And then the stupid questions of multiple clock domains or async signal updates (e.g. a reset). I think these are just outside
+      of the model being used and probably would just want Verilog wrappers around lowered Anvil. It all becomes verilog in the end anyway.
+    </p>
   </div>
 </body>
